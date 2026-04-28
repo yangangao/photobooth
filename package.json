@@ -1,0 +1,11 @@
+{
+  "name": "photobooth",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "start": "python start_server.py"
+  },
+  "dependencies": {
+    "web-gphoto2": "0.4.1"
+  }
+}
