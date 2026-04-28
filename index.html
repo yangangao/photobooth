@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Photo Booth - 摄影亭</title>
+    <link rel="stylesheet" href="style.css">
+    <script type="module" src="app.js"></script>
+</head>
+<body>
+    <div class="container">
+        <header class="header">
+            <h1>📸 Photo Booth</h1>
+            <div class="status-bar">
+                <span id="camera-status" class="status offline">未连接</span>
+                <span id="preview-status" class="status">预览: 已停止</span>
+            </div>
+        </header>
+
+        <main class="main-content">
+            <div class="preview-container">
+                <video id="preview-video" autoplay playsinline></video>
+                <canvas id="photo-canvas" style="display: none;"></canvas>
+                <div id="frame-overlay" class="frame-overlay"></div>
+                <div class="focus-indicator"></div>
+            </div>
+
+            <div class="camera-selector">
+                <h3>选择摄像头</h3>
+                <div class="camera-options" id="camera-options">
+                    <button class="camera-option" id="refresh-cameras">
+                        <span>🔄</span> 刷新列表
+                    </button>
+                </div>
+                <span id="selected-camera" class="selected-camera">未选择摄像头</span>
+            </div>
+
+            <div class="controls-panel">
+                <button id="connect-btn" class="control-btn connect-btn">
+                    <span class="btn-icon">🔌</span>
+                    连接相机
+                </button>
+                <button id="preview-btn" class="control-btn preview-btn" disabled>
+                    <span class="btn-icon">▶️</span>
+                    开始预览
+                </button>
+                <button id="capture-btn" class="control-btn capture-btn" disabled>
+                    <span class="btn-icon">📷</span>
+                    拍照
+                </button>
+                <button id="download-btn" class="control-btn download-btn" disabled>
+                    <span class="btn-icon">⬇️</span>
+                    下载照片
+                </button>
+            </div>
+
+            <div class="frame-selector">
+                <h3>选择相框</h3>
+                <div class="frame-options">
+                    <button class="frame-option active" data-frame="none">无相框</button>
+                    <button class="frame-option" data-frame="classic">经典边框</button>
+                    <button class="frame-option" data-frame="polaroid">拍立得</button>
+                    <button class="frame-option" data-frame="modern">现代简约</button>
+                    <button class="frame-option" data-frame="vintage">复古风格</button>
+                </div>
+            </div>
+        </main>
+
+        <div id="photo-preview-modal" class="modal">
+            <div class="modal-content">
+                <span class="close">&times;</span>
+                <img id="captured-photo" src="" alt="拍摄的照片">
+                <div class="modal-controls">
+                    <button id="save-photo-btn">保存照片</button>
+                    <button id="retake-btn">重新拍摄</button>
+                </div>
+            </div>
+        </div>
+
+        <div id="toast" class="toast"></div>
+    </div>
+</body>
+</html>
