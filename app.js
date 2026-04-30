@@ -1,12 +1,9 @@
-const cameraStatus = document.getElementById('camera-status');
-const previewStatus = document.getElementById('preview-status');
+const cameraLamp = document.getElementById('camera-lamp');
+const previewLamp = document.getElementById('preview-lamp');
 const previewVideo = document.getElementById('preview-video');
 const photoCanvas = document.getElementById('photo-canvas');
 const frameOverlay = document.getElementById('frame-overlay');
-const connectBtn = document.getElementById('connect-btn');
-const previewBtn = document.getElementById('preview-btn');
 const captureBtn = document.getElementById('capture-btn');
-const downloadBtn = document.getElementById('download-btn');
 const frameOptions = document.querySelectorAll('.frame-option');
 const photoModal = document.getElementById('photo-preview-modal');
 const capturedPhoto = document.getElementById('captured-photo');
@@ -17,6 +14,20 @@ const toast = document.getElementById('toast');
 const cameraOptionsContainer = document.getElementById('camera-options');
 const refreshCamerasBtn = document.getElementById('refresh-cameras');
 const selectedCameraSpan = document.getElementById('selected-camera');
+const settingsBtn = document.getElementById('settings-btn');
+const settingsPanel = document.getElementById('settings-panel');
+const closeSettingsBtn = document.getElementById('close-settings');
+const settingsOverlay = document.getElementById('settings-overlay');
+const previewContainer = document.querySelector('.preview-container');
+const settingsTabs = document.querySelectorAll('.settings-tab');
+const webcamSection = document.getElementById('webcam-section');
+const ptpSection = document.getElementById('ptp-section');
+const ptpStatus = document.getElementById('ptp-status');
+const ptpStatusIndicator = ptpStatus.querySelector('.ptp-indicator');
+const ptpStatusText = ptpStatus.querySelector('.ptp-text');
+const initPtpBtn = document.getElementById('init-ptp-btn');
+const ptpCameras = document.getElementById('ptp-cameras');
+const ptpCameraList = document.getElementById('ptp-camera-list');
 
 let currentFrame = 'none';
 let isPreviewing = false;
@@ -26,9 +37,12 @@ let photoContext = photoCanvas.getContext('2d');
 let availableCameras = [];
 let selectedCameraId = null;
 let isEnumerating = false;
-let gpCamera = null;
-let liveViewInterval = null;
-let Camera = null;
+let isConnecting = false;
+let cameraEngine = null;
+let isPtpInitialized = false;
+let isPtpConnecting = false;
+let selectedPtpCamera = null;
+let currentMode = 'webcam';
 
 const KNOWN_INCOMPATIBLE_CAMERAS = [
     'gopro',
@@ -38,44 +52,6 @@ const KNOWN_INCOMPATIBLE_CAMERAS = [
     'usb mass'
 ];
 
-function isBrowserSupported() {
-    const userAgent = navigator.userAgent.toLowerCase();
-    
-    if (userAgent.includes('safari') && !userAgent.includes('chrome')) {
-        return { 
-            supported: false, 
-            browser: 'Safari',
-            reason: 'Safari 不支持 WebUSB 和 SharedArrayBuffer' 
-        };
-    }
-    
-    if (!navigator.usb) {
-        return { 
-            supported: false, 
-            browser: '当前浏览器',
-            reason: '不支持 WebUSB API' 
-        };
-    }
-    
-    try {
-        if (!window.SharedArrayBuffer) {
-            return { 
-                supported: false, 
-                browser: '当前浏览器',
-                reason: '不支持 SharedArrayBuffer' 
-            };
-        }
-    } catch (e) {
-        return { 
-            supported: false, 
-            browser: '当前浏览器',
-            reason: 'SharedArrayBuffer 不可用（需要跨域隔离）' 
-        };
-    }
-    
-    return { supported: true, browser: 'Chrome', reason: '' };
-}
-
 function showToast(message) {
     toast.textContent = message;
     toast.classList.add('show');
@@ -83,19 +59,27 @@ function showToast(message) {
 }
 
 function updateCameraStatus(isConnected) {
-    cameraStatus.textContent = isConnected ? '已连接' : '未连接';
-    cameraStatus.className = `status ${isConnected ? 'online' : 'offline'}`;
-    connectBtn.textContent = isConnected ? '断开连接' : '连接相机';
-    previewBtn.disabled = !isConnected;
+    const lampDot = cameraLamp.querySelector('.lamp-dot');
+    if (isConnected) {
+        lampDot.className = 'lamp-dot online';
+        cameraLamp.dataset.tooltip = '摄像头已连接';
+    } else {
+        lampDot.className = 'lamp-dot offline';
+        cameraLamp.dataset.tooltip = '摄像头未连接';
+    }
 }
 
 function updatePreviewStatus(isActive) {
-    previewStatus.textContent = isActive ? '预览: 运行中' : '预览: 已停止';
-    previewStatus.className = `status ${isActive ? 'active' : ''}`;
-    previewBtn.innerHTML = isActive 
-        ? '<span class="btn-icon">⏹️</span>停止预览' 
-        : '<span class="btn-icon">▶️</span>开始预览';
-    previewBtn.classList.toggle('active', isActive);
+    const lampDot = previewLamp.querySelector('.lamp-dot');
+    if (isActive) {
+        lampDot.className = 'lamp-dot active';
+        previewLamp.dataset.tooltip = '预览运行中';
+        previewContainer.classList.remove('show-hint');
+    } else {
+        lampDot.className = 'lamp-dot';
+        previewLamp.dataset.tooltip = '预览已停止';
+        previewContainer.classList.add('show-hint');
+    }
     captureBtn.disabled = !isActive;
 }
 
@@ -122,19 +106,6 @@ function isCameraCompatible(cameraLabel) {
     return true;
 }
 
-async function initWebGphoto2() {
-    if (Camera) return;
-    
-    try {
-        const module = await import('./web-gphoto2-wrapper.js');
-        Camera = module.Camera;
-        console.log('web-gphoto2 loaded successfully');
-    } catch (error) {
-        console.error('Failed to load web-gphoto2:', error);
-        showToast('web-gphoto2 加载失败，仅支持普通摄像头');
-    }
-}
-
 async function getAvailableCameras() {
     if (isEnumerating) {
         showToast('正在检测中，请稍候...');
@@ -145,9 +116,14 @@ async function getAvailableCameras() {
     refreshCamerasBtn.disabled = true;
     refreshCamerasBtn.style.opacity = '0.5';
     
+    cameraOptionsContainer.innerHTML = `
+        <button class="camera-option loading">
+            <span class="loading-spinner"></span>
+            检测中...
+        </button>
+    `;
+    
     try {
-        await initWebGphoto2();
-        
         const devices = await navigator.mediaDevices.enumerateDevices();
         availableCameras = devices.filter(device => device.kind === 'videoinput');
         
@@ -155,6 +131,11 @@ async function getAvailableCameras() {
         return availableCameras;
     } catch (error) {
         console.error('Failed to enumerate devices:', error);
+        cameraOptionsContainer.innerHTML = `
+            <button class="camera-option disabled">
+                ❌ 无法检测摄像头
+            </button>
+        `;
         showToast('无法获取摄像头列表');
         return [];
     } finally {
@@ -165,9 +146,18 @@ async function getAvailableCameras() {
 }
 
 function renderCameraOptions() {
-    const refreshBtn = cameraOptionsContainer.querySelector('#refresh-cameras');
+    const refreshBtn = document.createElement('button');
+    refreshBtn.className = 'refresh-btn';
+    refreshBtn.id = 'refresh-cameras';
+    refreshBtn.innerHTML = '<span>🔄</span>';
+    refreshBtn.addEventListener('click', () => {
+        if (!isEnumerating) {
+            showToast('正在刷新摄像头列表...');
+            getAvailableCameras();
+        }
+    });
+    
     cameraOptionsContainer.innerHTML = '';
-    cameraOptionsContainer.appendChild(refreshBtn);
     
     if (availableCameras.length === 0) {
         const noCameraBtn = document.createElement('button');
@@ -186,7 +176,7 @@ function renderCameraOptions() {
         
         btn.className = `camera-option ${selectedCameraId === camera.deviceId ? 'active' : ''} ${!isCompatible ? 'incompatible' : ''}`;
         btn.dataset.deviceId = camera.deviceId;
-        btn.title = isCompatible ? `点击选择 ${cameraName}` : `${cameraName} - 不兼容Web摄像头协议`;
+        btn.title = isCompatible ? `点击选择 ${cameraName}` : `${cameraName} - 不兼容`;
         
         btn.innerHTML = `
             <span>${isCompatible ? '📷' : '⚠️'}</span> 
@@ -198,7 +188,7 @@ function renderCameraOptions() {
             if (isCompatible) {
                 selectCamera(camera.deviceId, cameraName);
             } else {
-                showToast(`⚠️ ${cameraName} 不兼容Web摄像头协议，请选择其他摄像头`);
+                showToast(`⚠️ ${cameraName} 不兼容Web摄像头协议`);
             }
         });
         
@@ -212,7 +202,12 @@ function renderCameraOptions() {
     }
 }
 
-function selectCamera(deviceId, cameraName) {
+async function selectCamera(deviceId, cameraName) {
+    if (isConnecting) {
+        showToast('正在连接中...');
+        return;
+    }
+    
     selectedCameraId = deviceId;
     
     document.querySelectorAll('.camera-option').forEach(btn => {
@@ -226,81 +221,21 @@ function selectCamera(deviceId, cameraName) {
     
     if (!isCameraCompatible(cameraName)) {
         showToast(`⚠️ ${cameraName} 可能不兼容Web摄像头协议`);
-    } else {
-        showToast(`已选择: ${cameraName || '摄像头'}`);
-    }
-    
-    if (isPreviewing) {
-        restartPreview();
-    }
-}
-
-async function restartPreview() {
-    if (mediaStream) {
-        mediaStream.getTracks().forEach(track => track.stop());
-    }
-    stopGphoto2LiveView();
-    await startPreview();
-}
-
-async function connectCamera() {
-    try {
-        showToast('正在连接相机...');
-        
-        if (!selectedCameraId && availableCameras.length === 0) {
-            await getAvailableCameras();
-        }
-        
-        if (!selectedCameraId && availableCameras.length > 0) {
-            const compatibleCamera = availableCameras.find(cam => isCameraCompatible(cam.label));
-            const cameraToSelect = compatibleCamera || availableCameras[0];
-            selectCamera(cameraToSelect.deviceId, cameraToSelect.label);
-        }
-        
-        await connectGphoto2Camera();
-    } catch (error) {
-        console.error('Failed to connect camera:', error);
-        showToast('连接相机失败，请检查设备连接');
-    }
-}
-
-async function connectGphoto2Camera() {
-    if (!Camera) {
-        await initWebGphoto2();
-    }
-    
-    if (!Camera) {
-        showToast('web-gphoto2 不可用，使用普通摄像头');
-        await setupWebcam();
         return;
     }
     
+    isConnecting = true;
+    showToast(`正在连接 ${cameraName}...`);
+    
     try {
-        showToast('正在初始化 gPhoto2 相机...');
+        if (mediaStream) {
+            mediaStream.getTracks().forEach(track => track.stop());
+            mediaStream = null;
+        }
         
-        await Camera.showPicker();
-        
-        gpCamera = new Camera();
-        await gpCamera.connect();
-        
-        showToast('gPhoto2 相机连接成功！');
-        updateCameraStatus(true);
-        
-        const config = await gpCamera.getConfig();
-        console.log('Camera config:', config);
-        
-    } catch (error) {
-        console.error('gPhoto2 connection failed:', error);
-        showToast('gPhoto2 连接失败，尝试使用普通摄像头');
-        await setupWebcam();
-    }
-}
-
-async function setupWebcam() {
-    try {
         const constraints = {
             video: {
-                deviceId: selectedCameraId ? { exact: selectedCameraId } : undefined,
+                deviceId: { exact: deviceId },
                 width: { ideal: 1280, max: 1920 },
                 height: { ideal: 720, max: 1080 },
                 facingMode: 'environment',
@@ -311,10 +246,17 @@ async function setupWebcam() {
         
         const stream = await navigator.mediaDevices.getUserMedia(constraints);
         mediaStream = stream;
-        previewVideo.srcObject = mediaStream;
+        previewVideo.srcObject = stream;
+        
+        previewVideo.style.display = 'block';
+        photoCanvas.style.display = 'none';
+        isPreviewing = true;
+        
+        updateCameraStatus(true);
+        updatePreviewStatus(true);
+        showToast(`✅ 已连接: ${cameraName}`);
         
         const track = mediaStream.getVideoTracks()[0];
-        
         track.onended = () => {
             if (isPreviewing) {
                 showToast('摄像头连接断开');
@@ -322,20 +264,8 @@ async function setupWebcam() {
             }
         };
         
-        previewVideo.onloadedmetadata = () => {
-            console.log('Video metadata loaded');
-        };
-        
-        previewVideo.onerror = (e) => {
-            showToast('视频加载失败，请尝试重新连接');
-        };
-        
-        showToast(`已连接: 摄像头`);
-        updateCameraStatus(true);
-        
     } catch (error) {
-        console.error('Failed to access webcam:', error);
-        
+        console.error('Failed to access camera:', error);
         if (error.name === 'NotAllowedError') {
             showToast('请在浏览器设置中允许摄像头权限');
         } else if (error.name === 'NotFoundError') {
@@ -343,65 +273,27 @@ async function setupWebcam() {
         } else if (error.name === 'NotReadableError') {
             showToast('摄像头被其他应用占用，请关闭其他应用后重试');
         } else {
-            showToast(`无法访问摄像头: ${error.message}`);
+            showToast(`无法连接摄像头: ${error.message}`);
         }
-    }
-}
-
-async function startGphoto2LiveView() {
-    if (!gpCamera) return;
-    
-    const updateLiveView = async () => {
-        try {
-            const blob = await gpCamera.capturePreviewAsBlob();
-            const url = URL.createObjectURL(blob);
-            
-            if (previewVideo.src !== url) {
-                previewVideo.src = url;
-            }
-            
-        } catch (error) {
-            console.error('Live view error:', error);
-        }
-    };
-    
-    liveViewInterval = setInterval(updateLiveView, 100);
-}
-
-function stopGphoto2LiveView() {
-    if (liveViewInterval) {
-        clearInterval(liveViewInterval);
-        liveViewInterval = null;
-    }
-}
-
-async function startPreview() {
-    if (gpCamera) {
-        previewVideo.style.display = 'block';
-        photoCanvas.style.display = 'none';
-        isPreviewing = true;
-        updatePreviewStatus(true);
-        showToast('预览已开始 (gPhoto2)');
-        await startGphoto2LiveView();
-    } else {
-        if (!mediaStream) {
-            await setupWebcam();
-        }
-        
-        previewVideo.style.display = 'block';
-        photoCanvas.style.display = 'none';
-        isPreviewing = true;
-        updatePreviewStatus(true);
-        showToast('预览已开始');
+        updateCameraStatus(false);
+        updatePreviewStatus(false);
+    } finally {
+        isConnecting = false;
     }
 }
 
 function stopPreview() {
-    stopGphoto2LiveView();
+    if (mediaStream) {
+        mediaStream.getTracks().forEach(track => track.stop());
+        mediaStream = null;
+    }
+    if (currentMode === 'ptp' && cameraEngine && selectedPtpCamera) {
+        cameraEngine.releasePreviewStream(selectedPtpCamera);
+    }
     previewVideo.style.display = 'none';
     isPreviewing = false;
     updatePreviewStatus(false);
-    showToast('预览已停止');
+    previewContainer.classList.add('show-hint');
 }
 
 function drawFrameOnCanvas(canvas, frameType) {
@@ -411,7 +303,7 @@ function drawFrameOnCanvas(canvas, frameType) {
     
     switch(frameType) {
         case 'classic':
-            ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
             ctx.lineWidth = 40;
             ctx.strokeRect(20, 20, width - 40, height - 40);
             ctx.shadowColor = 'rgba(0, 0, 0, 0.3)';
@@ -429,18 +321,18 @@ function drawFrameOnCanvas(canvas, frameType) {
             break;
             
         case 'modern':
-            ctx.strokeStyle = 'rgba(255, 255, 255, 0.5)';
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.6)';
             ctx.lineWidth = 20;
             ctx.strokeRect(10, 10, width - 20, height - 20);
             const gradient = ctx.createLinearGradient(0, 0, width, height);
-            gradient.addColorStop(0, 'rgba(0, 0, 0, 0.1)');
+            gradient.addColorStop(0, 'rgba(0, 0, 0, 0.15)');
             gradient.addColorStop(1, 'transparent');
             ctx.fillStyle = gradient;
             ctx.fillRect(0, 0, width, height);
             break;
             
         case 'vintage':
-            ctx.strokeStyle = '#c9a86c';
+            ctx.strokeStyle = '#d4af37';
             ctx.lineWidth = 50;
             ctx.strokeRect(25, 25, width - 50, height - 50);
             ctx.fillStyle = 'rgba(139, 69, 19, 0.1)';
@@ -451,65 +343,44 @@ function drawFrameOnCanvas(canvas, frameType) {
 
 async function capturePhoto() {
     if (!isPreviewing) return;
-    
-    showToast('正在拍照...');
-    
-    if (gpCamera) {
-        try {
-            const file = await gpCamera.captureImageAsFile();
-            const blob = file;
-            capturedImageData = await blobToDataURL(blob);
-            
-            const img = new Image();
-            img.onload = () => {
-                photoCanvas.width = img.width;
-                photoCanvas.height = img.height;
-                photoContext.drawImage(img, 0, 0);
-                
-                if (currentFrame !== 'none') {
-                    drawFrameOnCanvas(photoCanvas, currentFrame);
-                }
-                
-                capturedImageData = photoCanvas.toDataURL('image/jpeg', 0.9);
-                capturedPhoto.src = capturedImageData;
-                photoModal.classList.add('show');
-                downloadBtn.disabled = false;
-                showToast('拍照完成！');
-            };
-            img.src = capturedImageData;
-            
-        } catch (error) {
-            console.error('Capture failed:', error);
-            showToast('拍照失败，请重试');
-        }
-    } else {
-        const video = previewVideo;
-        photoCanvas.width = video.videoWidth;
-        photoCanvas.height = video.videoHeight;
-        
-        photoContext.drawImage(video, 0, 0);
-        
-        if (currentFrame !== 'none') {
-            drawFrameOnCanvas(photoCanvas, currentFrame);
-        }
-        
-        capturedImageData = photoCanvas.toDataURL('image/jpeg', 0.9);
-        
-        capturedPhoto.src = capturedImageData;
-        photoModal.classList.add('show');
-        
-        downloadBtn.disabled = false;
-        showToast('拍照完成！');
-    }
-}
 
-function blobToDataURL(blob) {
-    return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result);
-        reader.onerror = reject;
-        reader.readAsDataURL(blob);
-    });
+    showToast('📸 正在拍照...');
+
+    if (currentMode === 'ptp' && cameraEngine && selectedPtpCamera) {
+        try {
+            const imageData = await cameraEngine.captureImage(selectedPtpCamera);
+            photoCanvas.width = imageData.width;
+            photoCanvas.height = imageData.height;
+            photoContext.drawImage(imageData.source, 0, 0);
+            if (currentFrame !== 'none') {
+                drawFrameOnCanvas(photoCanvas, currentFrame);
+            }
+            capturedImageData = photoCanvas.toDataURL('image/jpeg', 0.9);
+            capturedPhoto.src = capturedImageData;
+            photoModal.classList.add('show');
+            showToast('✅ 拍照完成！');
+        } catch (error) {
+            console.error('PTP capture failed:', error);
+            showToast(`拍照失败: ${error.message}`);
+        }
+        return;
+    }
+
+    const video = previewVideo;
+    photoCanvas.width = video.videoWidth;
+    photoCanvas.height = video.videoHeight;
+
+    photoContext.drawImage(video, 0, 0);
+
+    if (currentFrame !== 'none') {
+        drawFrameOnCanvas(photoCanvas, currentFrame);
+    }
+
+    capturedImageData = photoCanvas.toDataURL('image/jpeg', 0.9);
+    capturedPhoto.src = capturedImageData;
+    photoModal.classList.add('show');
+
+    showToast('✅ 拍照完成！');
 }
 
 function downloadPhoto() {
@@ -522,69 +393,23 @@ function downloadPhoto() {
     link.click();
     document.body.removeChild(link);
     
-    showToast('照片已下载');
+    showToast('📥 照片已下载');
 }
 
 function closePhotoModal() {
     photoModal.classList.remove('show');
-    if (isPreviewing) {
-        previewVideo.style.display = 'block';
-        photoCanvas.style.display = 'none';
-    }
 }
 
 function retakePhoto() {
     closePhotoModal();
-    if (!isPreviewing) {
-        startPreview();
-    }
 }
 
-connectBtn.addEventListener('click', async () => {
-    if (cameraStatus.classList.contains('online')) {
-        if (mediaStream) {
-            mediaStream.getTracks().forEach(track => track.stop());
-            mediaStream = null;
-        }
-        if (gpCamera) {
-            try {
-                await gpCamera.disconnect();
-            } catch (e) {}
-            gpCamera = null;
-        }
-        stopGphoto2LiveView();
-        updateCameraStatus(false);
-        updatePreviewStatus(false);
-        previewVideo.style.display = 'none';
-        showToast('已断开连接');
-    } else {
-        await connectCamera();
-    }
-});
-
-previewBtn.addEventListener('click', () => {
-    if (isPreviewing) {
-        stopPreview();
-    } else {
-        startPreview();
-    }
-});
-
 captureBtn.addEventListener('click', capturePhoto);
-downloadBtn.addEventListener('click', downloadPhoto);
 
 frameOptions.forEach(option => {
     option.addEventListener('click', () => {
         setFrame(option.dataset.frame);
     });
-});
-
-refreshCamerasBtn.addEventListener('click', async () => {
-    if (!isEnumerating) {
-        showToast('正在刷新摄像头列表...');
-        await getAvailableCameras();
-        showToast('摄像头列表已更新');
-    }
 });
 
 closeModal.addEventListener('click', closePhotoModal);
@@ -600,22 +425,173 @@ window.addEventListener('click', (e) => {
     }
 });
 
-window.addEventListener('DOMContentLoaded', async () => {
-    const browserSupport = isBrowserSupported();
-    
-    if (!browserSupport.supported) {
-        showToast(`⚠️ ${browserSupport.browser} 浏览器不支持: ${browserSupport.reason}`);
-        showToast('请使用 Google Chrome 浏览器以获得最佳体验');
-    }
-    
-    await initWebGphoto2();
-    await getAvailableCameras();
-    
-    if (Camera) {
-        showToast('web-gphoto2 已加载，支持 PTP 相机');
+function openSettings() {
+    settingsPanel.classList.add('open');
+    settingsOverlay.classList.add('show');
+}
+
+function closeSettings() {
+    settingsPanel.classList.remove('open');
+    settingsOverlay.classList.remove('show');
+}
+
+function switchTab(tabName) {
+    currentMode = tabName;
+    settingsTabs.forEach(tab => {
+        tab.classList.toggle('active', tab.dataset.tab === tabName);
+    });
+    if (tabName === 'webcam') {
+        webcamSection.classList.remove('hidden');
+        ptpSection.classList.add('hidden');
     } else {
-        showToast('使用普通摄像头模式');
+        webcamSection.classList.add('hidden');
+        ptpSection.classList.remove('hidden');
     }
+}
+
+settingsTabs.forEach(tab => {
+    tab.addEventListener('click', () => {
+        switchTab(tab.dataset.tab);
+    });
+});
+
+async function initPtp() {
+    if (isPtpConnecting) return;
+
+    isPtpConnecting = true;
+    initPtpBtn.disabled = true;
+    initPtpBtn.innerHTML = '<span class="loading-spinner"></span> 初始化中...';
+    ptpStatusIndicator.className = 'ptp-indicator loading';
+    ptpStatusText.textContent = '正在初始化 PTP 服务...';
+
+    try {
+        if (!cameraEngine) {
+            const { camera } = await import('web-gphoto2');
+            cameraEngine = await camera.init();
+        }
+
+        isPtpInitialized = true;
+        ptpStatusIndicator.className = 'ptp-indicator online';
+        ptpStatusText.textContent = 'PTP 服务已就绪';
+        initPtpBtn.innerHTML = '<span>🔄</span> 重新扫描相机';
+        initPtpBtn.disabled = false;
+
+        await detectPtpCameras();
+    } catch (error) {
+        console.error('PTP init failed:', error);
+        ptpStatusIndicator.className = 'ptp-indicator offline';
+        ptpStatusText.textContent = `初始化失败: ${error.message}`;
+        initPtpBtn.innerHTML = '<span>🔌</span> 重试连接';
+        initPtpBtn.disabled = false;
+        showToast(`PTP 初始化失败: ${error.message}`);
+    } finally {
+        isPtpConnecting = false;
+    }
+}
+
+async function detectPtpCameras() {
+    if (!cameraEngine || !isPtpInitialized) return;
+
+    ptpCameras.classList.remove('hidden');
+    ptpCameraList.innerHTML = `
+        <button class="camera-option loading">
+            <span class="loading-spinner"></span>
+            搜索相机...
+        </button>
+    `;
+
+    try {
+        const devices = await cameraEngine.getDevices();
+        ptpCameraList.innerHTML = '';
+
+        if (!devices || devices.length === 0) {
+            ptpCameraList.innerHTML = `
+                <button class="camera-option disabled">
+                    未检测到 PTP 相机
+                </button>
+            `;
+            return;
+        }
+
+        devices.forEach((device, index) => {
+            const btn = document.createElement('button');
+            btn.className = `camera-option ${selectedPtpCamera === device ? 'active' : ''}`;
+            btn.dataset.device = device;
+            btn.innerHTML = `<span>📷</span> ${device || `相机 ${index + 1}`}`;
+            btn.addEventListener('click', () => selectPtpCamera(device, btn));
+            ptpCameraList.appendChild(btn);
+        });
+    } catch (error) {
+        console.error('Failed to detect PTP cameras:', error);
+        ptpCameraList.innerHTML = `
+            <button class="camera-option disabled">
+                检测失败
+            </button>
+        `;
+    }
+}
+
+async function selectPtpCamera(device, btnElement) {
+    if (isConnecting) {
+        showToast('正在连接中...');
+        return;
+    }
+
+    document.querySelectorAll('#ptp-camera-list .camera-option').forEach(btn => {
+        btn.classList.remove('active');
+    });
+    btnElement.classList.add('active');
+    selectedPtpCamera = device;
+
+    isConnecting = true;
+    showToast(`正在连接 ${device}...`);
+
+    try {
+        if (mediaStream) {
+            mediaStream.getTracks().forEach(track => track.stop());
+            mediaStream = null;
+        }
+
+        const camera = await cameraEngine.getCamera(device);
+        const stream = await cameraEngine.getPreviewStream(device);
+
+        if (stream) {
+            previewVideo.srcObject = stream;
+            previewVideo.style.display = 'block';
+            photoCanvas.style.display = 'none';
+            isPreviewing = true;
+            updateCameraStatus(true);
+            updatePreviewStatus(true);
+            previewContainer.classList.remove('show-hint');
+            showToast(`✅ 已连接: ${device}`);
+            closeSettings();
+        }
+    } catch (error) {
+        console.error('Failed to connect to PTP camera:', error);
+        showToast(`连接失败: ${error.message}`);
+        updateCameraStatus(false);
+        updatePreviewStatus(false);
+    } finally {
+        isConnecting = false;
+    }
+}
+
+initPtpBtn.addEventListener('click', initPtp);
+
+settingsBtn.addEventListener('click', openSettings);
+closeSettingsBtn.addEventListener('click', closeSettings);
+
+window.addEventListener('click', (e) => {
+    if (settingsPanel.classList.contains('open') &&
+        !settingsPanel.contains(e.target) &&
+        !settingsBtn.contains(e.target)) {
+        closeSettings();
+    }
+});
+
+window.addEventListener('DOMContentLoaded', async () => {
+    previewContainer.classList.add('show-hint');
+    await getAvailableCameras();
 });
 
 navigator.mediaDevices.addEventListener('devicechange', () => {
